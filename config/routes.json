@@ -1,0 +1,10 @@
+[
+  {"from": "LHR", "to": "DFW"},
+  {"from": "LHR", "to": "LAX"},
+  {"from": "LHR", "to": "ORD"},
+  {"from": "LHR", "to": "PHL"},
+  {"from": "DFW", "to": "LHR"},
+  {"from": "LAX", "to": "LHR"},
+  {"from": "ORD", "to": "LHR"},
+  {"from": "PHL", "to": "LHR"}
+]
