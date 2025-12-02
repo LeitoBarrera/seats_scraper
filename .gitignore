@@ -1,0 +1,31 @@
+# ===== Python =====
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ===== Entorno virtual =====
+venv/
+.env/
+.env.local
+
+# ===== Config / Keys (Google credentials) =====
+config/keys/
+*.json
+!config/settings.py   # esta sí se debe subir
+
+# ===== Playwright =====
+.playwright/
+test-results/
+browser/
+
+# ===== Archivos generados =====
+data/outputs/
+*.log
+
+# ===== VSCode =====
+.vscode/
+
+# ===== Sistema =====
+.DS_Store
+Thumbs.db

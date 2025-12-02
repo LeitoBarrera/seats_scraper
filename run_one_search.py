@@ -1,25 +1,62 @@
+"""
+run_one_search.py
+
+Módulo encargado de ejecutar UNA búsqueda en seats.aero:
+
+- Abre la web con Playwright.
+- Configura origen, destino y fecha.
+- Filtra por programas configurados en config/programs.json.
+- Abre el modal de detalles ("i") para cada fila relevante.
+- Extrae información detallada de cada vuelo y sus tramos (legs).
+- Devuelve una lista de objetos Flight.
+"""
+
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, date
-from typing import List, Optional, Set, Tuple
-import re
-import json
 from pathlib import Path
-import time
-import random
+from typing import List, Optional, Set, Tuple
 
-from playwright.sync_api import sync_playwright, Page, TimeoutError as PlaywrightTimeoutError
+import json
+import random
+import re
+import time
+
+from playwright.sync_api import (
+    Page,
+    TimeoutError as PlaywrightTimeoutError,
+    sync_playwright,
+)
+
 from config.settings import HEADLESS
 
 
-def human_pause(min_s: float = 0.7, max_s: float = 1.6):
+# ============================================================
+# Utilidad: pausas "humanas"
+# ============================================================
+
+def human_pause(min_s: float = 0.7, max_s: float = 1.6) -> None:
     """
-    Pausa aleatoria para que las acciones no sean tan robóticas.
+    Pausa aleatoria para que las acciones del scraper
+    no parezcan tan robóticas.
+
+    :param min_s: tiempo mínimo de espera en segundos
+    :param max_s: tiempo máximo de espera en segundos
     """
     time.sleep(random.uniform(min_s, max_s))
 
 
+# ============================================================
+# Modelos de datos
+# ============================================================
+
 @dataclass
 class Leg:
+    """
+    Representa un tramo (leg) individual dentro de un itinerario.
+
+    Cada leg puede tener su propio número de vuelo, horario,
+    distancia, avión y clase.
+    """
     leg_departure_datetime: Optional[datetime] = None
     leg_arrival_datetime: Optional[datetime] = None
     leg_flight_number: Optional[str] = None
@@ -30,25 +67,31 @@ class Leg:
 
 @dataclass
 class Flight:
+    """
+    Representa un vuelo (programa + fecha + ruta) tal y como
+    aparece en seats.aero, con la información enriquecida
+    desde el modal de detalles.
+    """
+    # Entradas de búsqueda
     inputs_from: str
     inputs_to: str
     program: str
     departure_date: date
 
-    # info de cabinas en tabla
+    # Info de cabinas en la tabla principal
     economy_points_raw: Optional[str] = None
     premium_points_raw: Optional[str] = None
     business_points_raw: Optional[str] = None
     first_points_raw: Optional[str] = None
 
-    # info “global” principal
+    # Info "global" principal del itinerario
     duration: Optional[str] = None
     flight_class: Optional[str] = None
     stops: Optional[int] = None
     flight_number: Optional[str] = None
     last_updated: Optional[datetime] = None
 
-    # precio detallado (para la cabina principal del modal)
+    # Precio detallado (cabina principal del modal)
     points_price_raw: Optional[str] = None
     points_amount: Optional[int] = None
     points_program_currency: Optional[str] = None
@@ -57,13 +100,18 @@ class Flight:
     cash_copay_currency: Optional[str] = None
     cents_per_point: Optional[float] = None
     total_value_usd: Optional[float] = None
-    
+
+    # URL directa generada por seats.aero para esa combinación
     direct_url: Optional[str] = None
 
+    # Tramos del itinerario
     legs: List[Leg] = field(default_factory=list)
 
 
-# ========= Programas que nos interesan =========
+# ============================================================
+# Configuración de programas
+# ============================================================
+
 CONFIG_DIR = Path(__file__).parent / "config"
 
 with open(CONFIG_DIR / "programs.json", encoding="utf-8") as f:
@@ -71,6 +119,13 @@ with open(CONFIG_DIR / "programs.json", encoding="utf-8") as f:
 
 
 def normalize_program(text: str) -> Optional[str]:
+    """
+    Normaliza el nombre crudo del programa que aparece en la tabla
+    a uno de los nombres definidos en config/programs.json.
+
+    :param text: texto de la columna "Program" en la UI
+    :return: nombre normalizado o None si no nos interesa
+    """
     t = text.lower()
 
     if "smiles" in t:
@@ -86,13 +141,20 @@ def normalize_program(text: str) -> Optional[str]:
 
     # si no está en la config, lo ignoramos
     return prog if prog in TARGET_PROGRAMS else None
-# ===============================================
 
 
-def fill_airport_input(page: Page, combobox_id: str, airport: str):
+# ============================================================
+# Interacción con el formulario de seats.aero
+# ============================================================
+
+def fill_airport_input(page: Page, combobox_id: str, airport: str) -> None:
     """
     Limpia el combobox (borra GRU/EZE que vengan por defecto) y
     luego escribe el código IATA nuevo.
+
+    :param page: instancia de Playwright Page
+    :param combobox_id: id del combobox (vs1__combobox / vs2__combobox)
+    :param airport: código IATA a escribir (LHR, DFW, etc.)
     """
     root = page.locator(f"#{combobox_id}")
 
@@ -109,7 +171,7 @@ def fill_airport_input(page: Page, combobox_id: str, airport: str):
                 break
 
             btn.click()
-            page.wait_for_timeout(150)  # pequeña pausa DOM
+            page.wait_for_timeout(150)  # pequeña pausa de DOM
             human_pause(0.2, 0.5)      # pausa humana extra
     except Exception:
         # si algo falla limpiando, seguimos igual
@@ -122,14 +184,14 @@ def fill_airport_input(page: Page, combobox_id: str, airport: str):
     search_input.wait_for(state="visible", timeout=10000)
 
     search_input.click()
-    human_pause(0.4, 1.0)           # como si el usuario dudara
+    human_pause(0.4, 1.0)  # como si el usuario dudara
     search_input.fill(airport)
     human_pause(0.4, 1.0)
     page.keyboard.press("Enter")
-    human_pause(0.6, 1.4)           # después de elegir el aeropuerto
+    human_pause(0.6, 1.4)  # después de elegir el aeropuerto
 
 
-def set_departure_date(page: Page, departure_date: date):
+def set_departure_date(page: Page, departure_date: date) -> None:
     """
     Selecciona la fecha de salida en el formulario de seats.aero.
 
@@ -137,6 +199,9 @@ def set_departure_date(page: Page, departure_date: date):
       <input data-test-id="dp-input" ... value="12/27/2025">
 
     y lo modifica vía JavaScript porque es readonly.
+
+    :param page: página Playwright
+    :param departure_date: fecha de salida a seleccionar
     """
     # Formato que usa la UI: 12/27/2025
     date_str_ui = departure_date.strftime("%m/%d/%Y")
@@ -172,6 +237,10 @@ def set_departure_date(page: Page, departure_date: date):
     human_pause(0.5, 1.2)  # pequeña pausa tras cambiar fecha
 
 
+# ============================================================
+# Parsing de campos
+# ============================================================
+
 def parse_cabin_cell(td_locator) -> Optional[str]:
     """
     Devuelve el texto de la cabina si hay algo útil (ej: '40,000 pts'),
@@ -186,15 +255,158 @@ def parse_cabin_cell(td_locator) -> Optional[str]:
 
 
 def parse_last_updated(text: str) -> Optional[datetime]:
+    """
+    Convierte textos tipo '6 hours ago' / '2 days ago' a un datetime UTC.
+    """
     text = text.lower()
     m = re.search(r"(\d+)\s+(hour|hours|day|days)", text)
     if not m:
         return None
+
     value = int(m.group(1))
     unit = m.group(2)
+
     delta = timedelta(hours=value) if "hour" in unit else timedelta(days=value)
     return datetime.now(timezone.utc) - delta
 
+
+def parse_points(points_raw: str) -> Tuple[Optional[int], Optional[str]]:
+    """
+    Parsea el texto de puntos/millas, por ejemplo:
+      '29,900 pts'  -> (29900, 'pts')
+      '57.5k Avios' -> (57500, 'Avios')
+
+    :return: (cantidad, moneda_puntos)
+    """
+    if not points_raw:
+        return None, None
+
+    currency = None
+    lower = points_raw.lower()
+    if "avios" in lower:
+        currency = "Avios"
+    elif "mile" in lower:
+        currency = "Miles"
+    elif "pts" in lower:
+        currency = "pts"
+
+    # número (incluye posible 'k')
+    m = re.search(r"([\d.,]+)\s*k?", lower)
+    if not m:
+        return None, currency
+
+    num_str = m.group(1).replace(".", "").replace(",", "")
+    try:
+        amount = int(num_str)
+    except ValueError:
+        amount = None
+
+    # si lleva 'k' lo multiplicamos por 1000
+    if "k" in lower and amount is not None:
+        amount = int(amount * 1000)
+
+    return amount, currency
+
+
+def parse_cash(cash_raw: str) -> Tuple[Optional[float], Optional[str]]:
+    """
+    Parsea el copago en efectivo, por ejemplo:
+      '+ $15.60 CAD' -> (15.60, 'CAD')
+      '+ CA$15.60'   -> (15.60, 'CAD')
+      '€52'          -> (52.0, 'EUR')
+
+    :return: (monto, moneda)
+    """
+    if not cash_raw:
+        return None, None
+
+    # cantidad
+    m = re.search(r"([\d.,]+)", cash_raw)
+    if not m:
+        amount = None
+    else:
+        num_str = m.group(1).replace(",", "")
+        try:
+            amount = float(num_str)
+        except ValueError:
+            amount = None
+
+    # moneda muy simple (para la prueba vale)
+    text = cash_raw.upper()
+    if "CAD" in text or "CA$" in text:
+        currency = "CAD"
+    elif "EUR" in text or "€" in text:
+        currency = "EUR"
+    else:
+        # cualquier '$' sin CAD lo tomamos como USD
+        currency = "USD" if "$" in text else None
+
+    return amount, currency
+
+
+def parse_value_fields(text: str) -> Tuple[Optional[float], Optional[float]]:
+    """
+    Intenta extraer campos de valor si aparecen en el modal:
+    - cents_per_point: patrones tipo '1.6 cpp'
+    - total_value_usd: patrones tipo 'Total value: $920' o '$920 total value'
+
+    :return: (cents_per_point, total_value_usd)
+    """
+    if not text:
+        return None, None
+
+    cents_per_point: Optional[float] = None
+    total_value_usd: Optional[float] = None
+
+    # 1) cents per point  ->  '1.6 cpp'  '1.25cpp'
+    m_cpp = re.search(r"([\d.,]+)\s*cpp", text, re.IGNORECASE)
+    if m_cpp:
+        num_str = m_cpp.group(1).replace(",", "")
+        try:
+            cents_per_point = float(num_str)
+        except ValueError:
+            cents_per_point = None
+
+    # 2) total value in USD -> 'Total value: $920', '$920 total value', etc.
+    m_total = re.search(
+        r"(?:total\s+value[^$]*|\bvalue\b[^$]*)\$([\d.,]+)",
+        text,
+        re.IGNORECASE,
+    )
+    if m_total:
+        num_str = m_total.group(1).replace(",", "")
+        try:
+            total_value_usd = float(num_str)
+        except ValueError:
+            total_value_usd = None
+
+    return cents_per_point, total_value_usd
+
+
+def parse_departure_date(date_text: str) -> date:
+    """
+    Intenta parsear la fecha que viene de la tabla.
+
+    Soporta:
+      - 'Dec 20, 2025'
+      - '2026-01-03'
+
+    Si todo falla, devuelve date.today() para no reventar.
+    """
+    text = date_text.strip()
+
+    for fmt in ("%b %d, %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+
+    return date.today()
+
+
+# ============================================================
+# Enriquecimiento desde el modal "i"
+# ============================================================
 
 def enrich_from_modal(
     page: Page,
@@ -202,11 +414,19 @@ def enrich_from_modal(
     departure_date: date,
     row_locator,
     warned_unavailable: Optional[Set[Tuple[str, str, str]]] = None,
-):
+) -> None:
     """
     Abre el modal de la fila dada, extrae datos y actualiza el objeto Flight.
-    Siempre intenta usar la pestaña Economy (donde está el card con el detalle).
-    Si el modal muestra 'Unable to load flight details', cierra y sale.
+
+    - Siempre intenta usar la pestaña Economy (donde está el card principal).
+    - Si el modal muestra "Unable to load flight details", cierra y sale.
+    - Extrae duración, stops, flight_number, clase, legs, precios, cpp y total_value_usd.
+
+    :param page: página Playwright actual
+    :param flight: instancia a actualizar
+    :param departure_date: fecha de salida del vuelo
+    :param row_locator: locator de la fila de la tabla
+    :param warned_unavailable: set para no repetir warnings muchas veces por la misma combinación
     """
     if warned_unavailable is None:
         warned_unavailable = set()
@@ -317,11 +537,11 @@ def enrich_from_modal(
         try:
             dep_dt = datetime.combine(
                 departure_date,
-                datetime.strptime(dep_time_str, "%H:%M").time()
+                datetime.strptime(dep_time_str, "%H:%M").time(),
             )
             arr_dt = datetime.combine(
                 departure_date,
-                datetime.strptime(arr_time_str, "%H:%M").time()
+                datetime.strptime(arr_time_str, "%H:%M").time(),
             )
         except ValueError:
             dep_dt = arr_dt = None
@@ -382,7 +602,9 @@ def enrich_from_modal(
                 details_text = details_card.inner_text()
 
                 # distancia: 1071 mi / 1,071 mi / 1700 km
-                m_dist = re.search(r"([\d.,]+)\s*(mi|miles|km)", details_text, re.IGNORECASE)
+                m_dist = re.search(
+                    r"([\d.,]+)\s*(mi|miles|km)", details_text, re.IGNORECASE
+                )
                 if m_dist:
                     num_str = m_dist.group(1).replace(",", "")
                     try:
@@ -426,7 +648,9 @@ def enrich_from_modal(
     else:
         flight.cash_copay_raw = None
         flight.cash_copay_amount = None
-        flight.cash_copay_currency = None    
+        flight.cash_copay_currency = None
+
+    # Campos de valor (cpp, total_value_usd) desde todo el texto del modal
     try:
         modal_text_full = modal.inner_text()
     except Exception:
@@ -444,8 +668,8 @@ def enrich_from_modal(
             leg_departure_datetime=dep_dt,
             leg_arrival_datetime=arr_dt,
             leg_flight_number=flight.flight_number,
-            leg_distance=leg_distance,   # 👈 ahora usamos lo obtenido
-            leg_airplane=leg_airplane,   # 👈 idem
+            leg_distance=leg_distance,   # ahora usamos lo obtenido
+            leg_airplane=leg_airplane,   # idem
             leg_class=flight.flight_class,
         )
         flight.legs.append(leg)
@@ -458,130 +682,9 @@ def enrich_from_modal(
     human_pause(0.3, 0.8)  # como si el usuario leyera un segundo antes de cerrar
 
 
-
-def parse_points(points_raw: str) -> Tuple[Optional[int], Optional[str]]:
-    """
-    '29,900 pts', '57.5k Avios' -> (cantidad, moneda_puntos)
-    """
-    if not points_raw:
-        return None, None
-
-    currency = None
-    if "avios" in points_raw.lower():
-        currency = "Avios"
-    elif "mile" in points_raw.lower():
-        currency = "Miles"
-    elif "pts" in points_raw.lower():
-        currency = "pts"
-
-    # número (incluye posible 'k')
-    m = re.search(r"([\d.,]+)\s*k?", points_raw.lower())
-    if not m:
-        return None, currency
-
-    num_str = m.group(1).replace(".", "").replace(",", "")
-    try:
-        amount = int(num_str)
-    except ValueError:
-        amount = None
-
-    # si lleva 'k' lo multiplicamos por 1000
-    if "k" in points_raw.lower():
-        amount = int(amount * 1000) if amount is not None else None
-
-    return amount, currency
-
-
-def parse_cash(cash_raw: str) -> Tuple[Optional[float], Optional[str]]:
-    """
-    '+ $15.60 CAD', '+ CA$15.60', '€52' -> (15.60, 'CAD'/'USD'/...)
-    """
-    if not cash_raw:
-        return None, None
-
-    # cantidad
-    m = re.search(r"([\d.,]+)", cash_raw)
-    if not m:
-        amount = None
-    else:
-        num_str = m.group(1).replace(",", "")
-        try:
-            amount = float(num_str)
-        except ValueError:
-            amount = None
-
-    # moneda muy simple (para la prueba vale)
-    text = cash_raw.upper()
-    if "CAD" in text or "CA$" in text:
-        currency = "CAD"
-    elif "EUR" in text or "€" in text:
-        currency = "EUR"
-    else:
-        # cualquier '$' sin CAD lo tomamos como USD
-        currency = "USD" if "$" in text else None
-
-    return amount, currency
-
-def parse_value_fields(text: str) -> Tuple[Optional[float], Optional[float]]:
-    """
-    Intenta extraer:
-    - cents_per_point: patrones tipo '1.6 cpp'
-    - total_value_usd: patrones tipo 'Total value: $920' o '$920 total value'
-
-    Devuelve (cents_per_point, total_value_usd)
-    """
-    if not text:
-        return None, None
-
-    cents_per_point: Optional[float] = None
-    total_value_usd: Optional[float] = None
-
-    # 1) cents per point  ->  '1.6 cpp'  '1.25cpp'
-    m_cpp = re.search(r"([\d.,]+)\s*cpp", text, re.IGNORECASE)
-    if m_cpp:
-        num_str = m_cpp.group(1).replace(",", "")
-        try:
-            cents_per_point = float(num_str)
-        except ValueError:
-            cents_per_point = None
-
-    # 2) total value in USD -> 'Total value: $920', '$920 total value', etc.
-    # Buscamos algo con '$' y número cerca de 'total value' o 'value in USD'
-    m_total = re.search(
-        r"(?:total\s+value[^$]*|\bvalue\b[^$]*)\$([\d.,]+)",
-        text,
-        re.IGNORECASE,
-    )
-    if m_total:
-        num_str = m_total.group(1).replace(",", "")
-        try:
-            total_value_usd = float(num_str)
-        except ValueError:
-            total_value_usd = None
-
-    return cents_per_point, total_value_usd
-
-
-
-def parse_departure_date(date_text: str) -> date:
-    """
-    Intenta parsear la fecha que viene de la tabla.
-    Soporta:
-      - 'Dec 20, 2025'
-      - '2026-01-03'
-    """
-    text = date_text.strip()
-
-    # probamos varios formatos conocidos
-    for fmt in ("%b %d, %Y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-
-    # si todo falla, usa hoy para no reventar
-    return date.today()
-
+# ============================================================
+# Función principal de scraping de UNA búsqueda
+# ============================================================
 
 def scrape_one_flight(
     origin: str = "GRU",
@@ -589,7 +692,23 @@ def scrape_one_flight(
     search_date: Optional[date] = None,
     warned_unavailable: Optional[Set[Tuple[str, str, str]]] = None,
 ) -> List[Flight]:
-    # ⚠️ Nunca usar set() como valor por defecto. Lo inicializamos aquí.
+    """
+    Ejecuta una búsqueda completa en seats.aero para un origen, destino y fecha.
+
+    - Navega a la web
+    - Rellena formulario
+    - Ejecuta búsqueda
+    - Recorre todas las páginas de resultados
+    - Filtra por programas configurados (TARGET_PROGRAMS)
+    - Enriquce cada vuelo desde el modal "i"
+
+    :param origin: código IATA de origen
+    :param dest: código IATA de destino
+    :param search_date: fecha de salida (si None, usa la que traiga la UI)
+    :param warned_unavailable: set para no spamear warnings de "Unable to load..."
+    :return: lista de Flight
+    """
+    # Nunca usar set() como valor por defecto; lo inicializamos aquí.
     if warned_unavailable is None:
         warned_unavailable = set()
 
@@ -680,6 +799,7 @@ def scrape_one_flight(
                 business_text = parse_cabin_cell(cells.nth(7))
                 first_text    = parse_cabin_cell(cells.nth(8))
 
+                # Filtrar por programas configurados
                 program = normalize_program(program_raw)
                 if not program:
                     continue
@@ -698,6 +818,7 @@ def scrape_one_flight(
                     points_price_raw=economy_text,
                 )
 
+                # Enriquecer con datos del modal
                 try:
                     enrich_from_modal(
                         page,
@@ -744,6 +865,7 @@ def scrape_one_flight(
 
 
 if __name__ == "__main__":
+    # Ejemplo de ejecución aislada para una sola búsqueda
     flights = scrape_one_flight()
     print("Flights obtenidos (Smiles / Virgin / American / Alaska):")
     for f in flights:
